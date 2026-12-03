@@ -30,6 +30,8 @@ fn main() {
     test_sockopt_write_timeout();
     test_sockopt_linger();
     test_sockopt_keepalive();
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    test_sockopt_quickack();
 }
 
 fn test_create_ipv4_listener() {
@@ -323,4 +325,21 @@ fn test_sockopt_keepalive() {
     assert_eq!(stream.keepalive().unwrap(), true);
     stream.set_keepalive(false).unwrap();
     assert_eq!(stream.keepalive().unwrap(), false);
+}
+
+/// Test setting and reading the TCP_QUICKACK socket option.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn test_sockopt_quickack() {
+    use std::os::linux::net::TcpStreamExt;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+
+    let stream = TcpStream::connect(address).unwrap();
+    let _other_end = listener.accept().unwrap();
+
+    stream.set_quickack(true).unwrap();
+    assert_eq!(stream.quickack().unwrap(), true);
+    stream.set_quickack(false).unwrap();
+    assert_eq!(stream.quickack().unwrap(), false);
 }
