@@ -3,13 +3,15 @@ use rustc_span::Symbol;
 use rustc_target::callconv::FnAbi;
 use rustc_target::spec::Os;
 
+use crate::shims::ShimTable;
 use crate::shims::unix::foreign_items::EvalContextExt as _;
 use crate::shims::unix::linux_like::epoll::EvalContextExt as _;
+use crate::shims::unix::solarish::thread::EvalContextExt as _;
 use crate::shims::unix::*;
 use crate::*;
 
-pub fn is_dyn_sym(name: &str) -> bool {
-    matches!(name, "pthread_setname_np")
+pub fn is_dyn_sym(_name: &str) -> bool {
+    false
 }
 
 impl<'tcx> EvalContextExt<'tcx> for crate::MiriInterpCx<'tcx> {}
@@ -47,45 +49,6 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     (link_name, abi, args),
                 )?;
                 ecx.epoll_wait(epfd, events, maxevents, timeout, dest)?;
-            }
-
-            // Threading
-            "pthread_setname_np" => {
-                let [thread, name] = &ecx.check_shim_sig(
-                    shim_sig!(extern "C" fn(libc::pthread_t, *_) -> i32),
-                    (link_name, abi, args),
-                )?;
-                // THREAD_NAME_MAX allows a thread name of 31+1 length
-                // https://github.com/illumos/illumos-gate/blob/7671517e13b8123748eda4ef1ee165c6d9dba7fe/usr/src/uts/common/sys/thread.h#L613
-                let max_len = 32;
-                // See https://illumos.org/man/3C/pthread_setname_np for the error codes.
-                let res = match ecx.pthread_setname_np(
-                    Some(thread),
-                    ecx.read_pointer(name)?,
-                    max_len,
-                    /* truncate */ false,
-                )? {
-                    ThreadNameResult::Ok => Scalar::from_u32(0),
-                    ThreadNameResult::NameTooLong => ecx.eval_libc("ERANGE"),
-                };
-                ecx.write_scalar(res, dest)?;
-            }
-            "pthread_getname_np" => {
-                let [thread, name, len] = &ecx.check_shim_sig(
-                    shim_sig!(extern "C" fn(libc::pthread_t, *_, usize) -> i32),
-                    (link_name, abi, args),
-                )?;
-                // See https://illumos.org/man/3C/pthread_getname_np for the error codes.
-                let res = match ecx.pthread_getname_np(
-                    Some(thread),
-                    ecx.read_pointer(name)?,
-                    ecx.read_scalar(len)?,
-                    /* truncate */ false,
-                )? {
-                    ThreadNameResult::Ok => Scalar::from_u32(0),
-                    ThreadNameResult::NameTooLong => ecx.eval_libc("ERANGE"),
-                };
-                ecx.write_scalar(res, dest)?;
             }
 
             // Sockets and pipes
@@ -220,5 +183,10 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             _ => return interp_ok(EmulateItemResult::NotSupported),
         }
         interp_ok(EmulateItemResult::NeedsReturn)
+    }
+
+    fn register_shims(tcx: TyCtxt<'tcx>, shims: &mut ShimTable<'tcx>) {
+        MiriInterpCx::register_pthread_setname_np(tcx, shims);
+        MiriInterpCx::register_pthread_getname_np(tcx, shims);
     }
 }
