@@ -1568,6 +1568,7 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
         MiriInterpCx::register_eventfd(tcx, shims);
 
         match tcx.sess.target.os {
+            Os::MacOs => <MiriInterpCx<'tcx> as macos::EvalContextExt>::register_shims(tcx, shims),
             Os::Solaris | Os::Illumos =>
                 <MiriInterpCx<'tcx> as solarish::EvalContextExt>::register_shims(tcx, shims),
             _ => {}
