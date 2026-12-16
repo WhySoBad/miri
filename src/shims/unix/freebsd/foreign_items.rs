@@ -3,6 +3,8 @@ use rustc_span::Symbol;
 use rustc_target::callconv::FnAbi;
 
 use super::sync::EvalContextExt as _;
+use crate::shims::ShimTable;
+use crate::shims::unix::freebsd::thread::EvalContextExt as _;
 use crate::shims::unix::*;
 use crate::*;
 
@@ -58,12 +60,6 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
                     ThreadNameResult::NameTooLong => Scalar::from_u32(0),
                 };
                 ecx.write_scalar(res, dest)?;
-            }
-            "pthread_getthreadid_np" => {
-                let [] =
-                    &ecx.check_shim_sig(shim_sig!(extern "C" fn() -> i32), (link_name, abi, args))?;
-                let result = ecx.unix_gettid(link_name.as_str())?;
-                ecx.write_scalar(result, dest)?;
             }
 
             "cpuset_getaffinity" => {
@@ -176,5 +172,9 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             _ => return interp_ok(EmulateItemResult::NotSupported),
         }
         interp_ok(EmulateItemResult::NeedsReturn)
+    }
+
+    fn register_shims(tcx: TyCtxt<'tcx>, shims: &mut ShimTable<'tcx>) {
+        MiriInterpCx::register_pthread_getthreadid_np(tcx, shims);
     }
 }
