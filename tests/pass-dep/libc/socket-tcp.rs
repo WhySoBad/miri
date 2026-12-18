@@ -51,6 +51,7 @@ fn main() {
     test_sendto();
     test_readv();
     test_writev();
+    test_sendmsg_vectored();
 
     test_getsockname_ipv4_connect();
 
@@ -666,6 +667,49 @@ fn test_writev() {
     // The vectored write should write the entire buffer because we don't have
     // short writes on sockets.
     assert_eq!(&buffer, TEST_BYTES);
+}
+
+/// Test sending vectored data using `sendmsg`.
+fn test_sendmsg_vectored() {
+    let (server_sockfd, addr) = net::make_tcp_listener_ipv4().unwrap();
+    let client_sockfd =
+        unsafe { errno_result(libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0)).unwrap() };
+
+    net::connect_ipv4(client_sockfd, addr).unwrap();
+    let (peerfd, _) = net::accept_ipv4(server_sockfd).unwrap();
+
+    let mut write_buffer = TEST_BYTES.to_owned();
+    let (buffer1, buffer2) = write_buffer.split_at_mut(3);
+
+    let mut iov = [
+        libc::iovec { iov_base: ptr::null_mut::<libc::c_void>(), iov_len: 0 as libc::size_t },
+        libc::iovec {
+            iov_base: buffer1.as_mut_ptr().cast::<libc::c_void>(),
+            iov_len: buffer1.len() as libc::size_t,
+        },
+        libc::iovec {
+            iov_base: buffer2.as_mut_ptr().cast::<libc::c_void>(),
+            iov_len: buffer2.len() as libc::size_t,
+        },
+    ];
+
+    let message = libc::msghdr {
+        msg_iov: iov.as_mut_ptr(),
+        msg_iovlen: iov.len() as libc::size_t,
+        ..unsafe { std::mem::zeroed() }
+    };
+
+    let num = unsafe {
+        errno_result(libc::sendmsg(client_sockfd, &message, /* flags */ 0)).unwrap()
+    };
+    assert_eq!(num as usize, TEST_BYTES.len());
+
+    unsafe { errno_check(libc::close(client_sockfd)) }
+
+    let buffer = libc_utils::read_to_end(peerfd).unwrap();
+    // The vectored write should write the entire buffer because we don't have
+    // short writes on sockets.
+    assert_eq!(*buffer, *TEST_BYTES);
 }
 
 /// Test the `getsockname` syscall on a connected IPv4 socket.
