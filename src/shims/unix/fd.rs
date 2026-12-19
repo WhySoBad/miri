@@ -616,10 +616,57 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             return ecx.set_errno_and_return_neg1(LibcError("EBADF"), dest);
         };
 
+        let dest = dest.clone();
+        ecx.write_vectored_atomic(
+            iov,
+            iovcnt,
+            |ecx, buffer_result| {
+                let (buffer_ptr, buffer_len) = match buffer_result {
+                    Ok(buffer) => buffer,
+                    Err(e) => return ecx.set_errno_and_return_neg1(e, &dest)
+                };
+
+                ecx.write_to_fd(
+                    fd,
+                    buffer_ptr,
+                    buffer_len,
+                    offset,
+                    callback!(
+                        @capture<'tcx> {
+                            dest: MPlaceTy<'tcx>,
+                        } |ecx, result: Result<u64, IoError>| {
+                            match result {
+                                Ok(size) => ecx.write_scalar(Scalar::from_target_isize(size.try_into().unwrap(), ecx), &dest),
+                                Err(e) => ecx.set_errno_and_return_neg1(e, &dest)
+                            }
+                        }
+                    ),
+                )
+            }
+        )
+    }
+
+    /// Perform an atomic write operation with the data from the buffers contained in `iov`.
+    /// `iovcnt` contains length of the `iov` array (i.e., the amount of buffers we have).
+    ///
+    /// To ensure that the write operation occurs atomically, the bytes from all buffers of `iov`
+    /// are first copied into a temporary buffer which has their combined size. Then `cb` is invoked
+    /// with a result containing the temporary buffer and its length in the [`Ok`] case, and an
+    /// [`IoError`] in the [`Err`] case should reading the `iov` array fail.
+    ///
+    /// The temporary buffer is automatically deallocated after `cb` is invoked with [`Ok`].
+    fn write_vectored_atomic(
+        &mut self,
+        iov: MPlaceTy<'tcx>,
+        iovcnt: u64,
+        cb: impl FnOnce(&mut MiriInterpCx<'tcx>, Result<(Pointer, u64), IoError>) -> InterpResult<'tcx>,
+    ) -> InterpResult<'tcx> {
+        let ecx = self.eval_context_mut();
+
         let Some((buffers, total_bytes)) = ecx.read_iovec_array(&iov, iovcnt)? else {
-            return ecx.set_errno_and_return_neg1(LibcError("EINVAL"), dest);
+            // The combined amount of bytes from all buffers doesn't fit into a target `ssize_t`.
+            return cb(ecx, Err(LibcError("EINVAL")));
         };
-        // `read_iovec_array` also ensures that the total length fits in a target isize.
 
         // Allocate a temporary buffer which has the combined size of all buffers provided in `iov`.
         let tmp_ptr: Pointer = ecx
@@ -653,26 +700,10 @@ pub trait EvalContextExt<'tcx>: crate::MiriInterpCxExt<'tcx> {
             bytes_copied = bytes_copied.strict_add(buffer_len);
         }
 
-        let dest = dest.clone();
-        // Write bytes from the temporary buffer. This ensures the write is atomic.
-        ecx.write_to_fd(
-            fd,
-            tmp_ptr,
-            total_bytes,
-            offset,
-            callback!(
-                @capture<'tcx> {
-                    tmp_ptr: Pointer,
-                    dest: MPlaceTy<'tcx>,
-                }
-                |ecx, result: Result<u64, IoError>| {
-                    ecx.deallocate_ptr(tmp_ptr, None, MemoryKind::Stack)?;
-                    match result {
-                        Ok(size) => ecx.write_scalar(Scalar::from_target_isize(size.try_into().unwrap(), ecx), &dest),
-                        Err(e) => ecx.set_errno_and_return_neg1(e, &dest)
-                    }
-            }),
-        )
+        cb(ecx, Ok((tmp_ptr, total_bytes)))?;
+
+        // Deallocate the temporary buffer.
+        ecx.deallocate_ptr(tmp_ptr, None, MemoryKind::Stack)
     }
 }
 
