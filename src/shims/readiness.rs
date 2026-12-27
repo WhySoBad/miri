@@ -53,16 +53,6 @@ impl std::ops::BitOr for Readiness {
     }
 }
 
-impl std::ops::BitOrAssign for Readiness {
-    fn bitor_assign(&mut self, rhs: Self) {
-        self.readable |= rhs.readable;
-        self.writable |= rhs.writable;
-        self.read_closed |= rhs.read_closed;
-        self.write_closed |= rhs.write_closed;
-        self.error |= rhs.error;
-    }
-}
-
 impl Readiness {
     pub const EMPTY: Readiness = Readiness {
         readable: false,
