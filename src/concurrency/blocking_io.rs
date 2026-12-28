@@ -152,7 +152,7 @@ impl BlockingIoManager {
 
                 assert_eq!(fd.id(), fd_id);
                 // Update the readiness of the source.
-                *fd.get_readiness_mut() |= Readiness::from(event);
+                *fd.get_readiness_mut() = Readiness::from(event);
                 // Put FD into `event_fds` list.
                 fd
             })

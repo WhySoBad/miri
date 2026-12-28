@@ -31,6 +31,7 @@ fn main() {
     test_readiness_after_short_peek();
     test_readiness_after_short_write();
     test_readable_after_read_shutdown_and_short_read();
+    test_keep_epollrdhup();
     test_writable_after_write_shutdown_with_full_buffer();
     test_initial_readiness();
 }
@@ -709,6 +710,82 @@ fn test_readable_after_read_shutdown_and_short_read() {
         errno_result(libc::read(client_sockfd, buffer.as_mut_ptr().cast(), buffer.len())).unwrap()
     };
     assert_eq!(bytes_read, 0);
+}
+
+fn test_keep_epollrdhup() {
+    let (server_sockfd, addr) = net::make_tcp_listener_ipv4().unwrap();
+    let client_sockfd =
+        unsafe { errno_result(libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0)).unwrap() };
+    let epfd = errno_result(unsafe { libc::epoll_create1(0) }).unwrap();
+
+    net::connect_ipv4(client_sockfd, addr).unwrap();
+    let (peerfd, _) = net::accept_ipv4(server_sockfd).unwrap();
+
+    unsafe {
+        // Change client socket to be non-blocking.
+        errno_check(libc::fcntl(client_sockfd, libc::F_SETFL, libc::O_NONBLOCK));
+    }
+
+    // Add client socket with level-triggered "writable", "read closed" and
+    // "write closed" interest to epoll.
+    epoll_ctl_add(epfd, client_sockfd, EPOLLRDHUP | EPOLLOUT | EPOLLHUP).unwrap();
+
+    // Wait until the socket becomes writable.
+    check_epoll_wait(epfd, &[Ev { events: EPOLLOUT, data: client_sockfd }], -1);
+
+    // We now want to fill the write buffer of the socket by repeatedly writing
+    // `buffer` into it. The last write should then be a short write.
+    // We assume/hope that the write buffer length is not divisible by 1039.
+    let buffer = [123u8; 1039];
+    let mut total_bytes_written = 0;
+
+    loop {
+        let result = unsafe {
+            errno_result(libc::write(client_sockfd, buffer.as_ptr().cast(), buffer.len()))
+        };
+
+        match result {
+            Ok(bytes_written) => {
+                total_bytes_written += bytes_written;
+                if (bytes_written as usize) < buffer.len() {
+                    // We had a short write; we thus assume the write buffer is full.
+                    break;
+                }
+            }
+            Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                // Windows and Apple hosts behave weirdly when attempting to fill up the write buffer.
+                // Instead of doing a short write to completely fill the buffer, they can return an
+                // EWOULDBLOCK when the next write wouldn't fit into the buffer.
+                // When we get such an error, we also assume the write buffer is full.
+                break;
+            }
+            Err(err) => panic!("unexpected error whilst filling up buffer: {err}"),
+        }
+    }
+
+    // The write buffer is full; because this is a level-triggered interest,
+    // a readiness of 0 means that the socket would now block on writes.
+    check_epoll_wait(epfd, &[], 0);
+
+    // Close the socket read end.
+    unsafe { errno_check(libc::shutdown(client_sockfd, libc::SHUT_RD)) };
+
+    // The socket should now have the EPOLLRDHUP readiness.
+    check_epoll_wait(epfd, &[Ev { events: EPOLLRDHUP, data: client_sockfd }], 0);
+
+    // We read some data such that the socket is again writable.
+    let mut buffer = [0u8; 32_000];
+    for _ in 0..(total_bytes_written as usize / buffer.len()) {
+        unsafe {
+            errno_result(libc::read(peerfd, buffer.as_mut_ptr().cast(), buffer.len())).unwrap()
+        };
+    }
+
+    // Reading some data triggered an epoll event, and because the epoll is level-triggered,
+    // the EPOLLRDHUP readiness should still be reported.
+    // FIXME: On Windows hosts we lose the EPOLLRDHUP since the new epoll event replaced our
+    // constructed readiness from the `shutdown` shim.
+    check_epoll_wait(epfd, &[Ev { events: EPOLLRDHUP | EPOLLOUT, data: client_sockfd }], 0);
 }
 
 /// Test that the writable readiness gets set when the write end of a socket
